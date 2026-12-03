@@ -1309,6 +1309,43 @@ test("Configuration save refuses OpenClaw's sandbox and keeps the values the OCE
   assert.deepEqual((await save(values)).values, values);
 });
 
+test("an OpenClaw CLI backend runtime selects the OpenClaw Harness", () => {
+  const model = "anthropic/claude-sonnet-5-5";
+  assert.equal(
+    resolveConfiguredHarnessId({
+      agents: {
+        defaults: { model, models: { [model]: { agentRuntime: { id: "claude-cli" } } } },
+      },
+    }),
+    "openclaw",
+  );
+  // A model other than the primary must share its runtime; claude-cli and openclaw match.
+  assert.equal(
+    resolveConfiguredHarnessId({
+      agents: {
+        defaults: {
+          model,
+          models: {
+            [model]: { agentRuntime: { id: "claude-cli" } },
+            "anthropic/claude-haiku-5-5": { agentRuntime: { id: "claude-cli" } },
+          },
+        },
+      },
+    }),
+    "openclaw",
+  );
+  // Runtimes OCC does not know are still refused.
+  assert.throws(
+    () =>
+      resolveConfiguredHarnessId({
+        agents: {
+          defaults: { model, models: { [model]: { agentRuntime: { id: "some-other-cli" } } } },
+        },
+      }),
+    /Harness runtime identity is unsupported/,
+  );
+});
+
 test("native selected-model policy explicitly chooses Codex or OpenClaw", () => {
   for (const [model, runtime] of [
     ["codex/gpt-4.1", "codex"],

@@ -8,12 +8,20 @@ import { canSpell } from "./configuration-settings.ts";
 import { agentEntryMessage, ConfigurationHarnessError, modelProviderMessage } from "./errors.ts";
 import { providerModelsListError } from "./model-provider-settings.ts";
 
+// Agent runtimes that embedded OpenClaw runs itself through a CLI backend. To OCC they are the
+// OpenClaw Harness: the gateway owns sessions and delegates each turn to the CLI on its own
+// workload, so admission, routing and Compute treat them exactly like `openclaw`.
+const OPENCLAW_CLI_BACKEND_RUNTIMES: ReadonlySet<string> = new Set(["claude-cli"]);
+
 function configuredRuntime(value: unknown): string | undefined {
   const runtimeValue = asRecord(value)?.agentRuntime;
   if (runtimeValue === undefined) {
     return undefined;
   }
   const runtime = asRecord(runtimeValue);
+  if (typeof runtime?.id === "string" && OPENCLAW_CLI_BACKEND_RUNTIMES.has(runtime.id)) {
+    return "openclaw";
+  }
   if (runtime === undefined || (runtime.id !== "openclaw" && runtime.id !== "codex")) {
     throw new ConfigurationHarnessError(
       "The configured model Harness runtime identity is unsupported.",
