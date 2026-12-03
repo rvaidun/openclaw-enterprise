@@ -3173,6 +3173,73 @@ pluginResult = started.pluginResult;
 publishPluginRuntimeStatus({ phase: "ready", ...pluginResult });
 const startWorkspaceNodeId = started.workspaceNodeId;
 publishRuntimeReady();
+// agentdesk fork: embedded OpenClaw's claude-cli backend runs Claude Code without
+// ANTHROPIC_API_KEY (it expects a native Claude login). When the Harness binding
+// supplies that key, register a claude-cli auth profile whose key is a SecretRef to
+// the env var, so Claude Code authenticates with the Agent's own credential. The
+// managed config stays read-only: secrets apply runs against a throwaway copy and
+// writes only the agent's SQLite auth store; no key material is copied.
+function claudeCliAgentIds(config) {
+  const agents = config !== null && typeof config === "object" && config.agents !== null &&
+    typeof config.agents === "object" ? config.agents : {};
+  const usesClaudeCli = (scope) => scope !== null && typeof scope === "object" &&
+    scope.models !== null && typeof scope.models === "object" &&
+    Object.values(scope.models).some((model) => model !== null && typeof model === "object" &&
+      model.agentRuntime !== null && typeof model.agentRuntime === "object" &&
+      model.agentRuntime.id === "claude-cli");
+  // Keyed agents.entries (agents.list is the retired form). Without entries the
+  // native default agent is "main".
+  const entries = agents.entries !== null && typeof agents.entries === "object" ? agents.entries : {};
+  const ids = Object.keys(entries).filter((id) => usesClaudeCli(entries[id]) || usesClaudeCli(agents.defaults));
+  if (ids.length === 0 && Object.keys(entries).length === 0 && usesClaudeCli(agents.defaults)) ids.push("main");
+  return ids;
+}
+function prepareClaudeCliApiKeyProfiles() {
+  const configPath = process.env.OPENCLAW_CONFIG_PATH;
+  if (!process.env.ANTHROPIC_API_KEY || configPath === undefined) return;
+  let config;
+  try {
+    config = JSON.parse(pluginReadFileSync(configPath, "utf8"));
+  } catch {
+    return;
+  }
+  const agentIds = claudeCliAgentIds(config);
+  if (agentIds.length === 0) return;
+  const directory = pluginMkdtempSync(pluginTmpdir() + "/oce-claude-cli-auth-");
+  try {
+    pluginWriteFileSync(directory + "/openclaw.json", JSON.stringify(config));
+    pluginWriteFileSync(directory + "/plan.json", JSON.stringify({
+      version: 1,
+      protocolVersion: 1,
+      scrubEnv: false,
+      scrubAuthProfilesForProviderTargets: false,
+      targets: agentIds.map((agentId) => ({
+        type: "auth-profiles.api_key.key",
+        path: "profiles.claude-cli:oce.key",
+        pathSegments: ["profiles", "claude-cli:oce", "key"],
+        agentId,
+        authProfileProvider: "claude-cli",
+        ref: { source: "env", provider: "default", id: "ANTHROPIC_API_KEY" },
+      })),
+    }));
+    const env = { ...process.env, OPENCLAW_CONFIG_PATH: directory + "/openclaw.json" };
+    delete env.OPENCLAW_CONFIG_READONLY;
+    const result = pluginSpawnSync(
+      "node",
+      ["/app/openclaw.mjs", "secrets", "apply", "--from", directory + "/plan.json", "--json"],
+      { env, encoding: "utf8", timeout: 60000, stdio: ["ignore", "ignore", "ignore"] },
+    );
+    console.log(JSON.stringify({
+      event: "oce.claude_cli_auth_profile",
+      agents: agentIds.length,
+      outcome: result.status === 0 ? "applied" : "failed",
+      exitStatus: result.status,
+    }));
+  } finally {
+    pluginRmSync(directory, { recursive: true, force: true });
+  }
+}
+prepareClaudeCliApiKeyProfiles();
 // Everything before this line delays the native Gateway process.
 logStartupPhase("native-spawn", startupPhaseOrigin);
 // Apply budgets start when OpenClaw does, not at wrapper start: login, the model
